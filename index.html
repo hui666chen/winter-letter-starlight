@@ -67,7 +67,7 @@
     }
     .winter canvas { display: block; position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
     .winter canvas[hidden] { display: none; }
-    .world { position: absolute; inset: 0; transform-origin: 0 0; will-change: transform; pointer-events: none; }
+    .world { position: absolute; inset: 0; pointer-events: none; }
     .view-controls {
       position: absolute; z-index: 4; right: max(17px, env(safe-area-inset-right)); bottom: max(17px, env(safe-area-inset-bottom));
       display: flex; align-items: center; gap: 6px;
@@ -153,13 +153,27 @@
     let multiTouch = false;
     const hint = document.querySelector('#wish');
     const motion = document.querySelector('#motion');
+    const greeting = document.querySelector('.greeting');
+    const music = document.querySelector('#music');
+    const audio = document.querySelector('#romantic-music');
+    let musicOn = false;
+    let musicPreference = null;
+    let musicRequest = 0;
+    let formationMusicClock = false;
+    let formationWaiting = false;
     const systemMotion = matchMedia('(prefers-reduced-motion: reduce)');
     const tau = Math.PI * 2;
     const floor = 669;
     const pointStride = 12;
     const entrySamples = 192;
     const windingTurns = 4.08;
-    const travelDuration = 8.25;
+    // Piano note attacks measured from the embedded recording, in seconds.
+    const musicCues = [[0, null], [1.127, 0], [3.921, 1 / windingTurns], [6.226, 2 / windingTurns],
+      [8.541, 3 / windingTurns], [10.915, 4 / windingTurns], [11.394, 1]];
+    const musicAttacks = [[1.127,.498],[2.025,.853],[2.933,.277],[3.432,.262],[3.921,.287],[4.629,1],
+      [5.198,.83],[5.677,.915],[6.226,.298],[6.675,.345],[7.234,.36],[7.952,.2],[8.241,.164],
+      [8.541,.5],[9.269,.491],[10.007,.249],[10.346,.302],[10.646,.547],[10.915,.704],[11.394,.96],[11.843,.347]];
+    const travelDuration = musicCues.at(-1)[0];
     const settleDuration = .87;
     const introDuration = travelDuration + settleDuration;
     let layout;
@@ -173,15 +187,13 @@
     let entryAngle = .52;
     let viewAngle = entryAngle;
     let trace;
-    let landingAge;
+    let traceTiming;
+    const landingAge = musicCues[1][0];
     let manualAngle = 0;
     let targetAngle = 0;
     let spinMomentum = 0;
     let idleCutoff = Infinity;
     let pointer = null;
-    let burstAt = -100;
-    let burstOrigin = 0;
-    let heldBurst = false;
     let action = null;
     let starShower = null;
     let litStar = null;
@@ -453,13 +465,14 @@
 
       makeCompanions(point);
 
-      for (let i = 0; i < 780; i++) {
-        const near = i < 122;
-        const mid = i < 445;
-        const spread = near ? 6.0 : mid ? 3.3 : 1.32;
+      for (let i = 0; i < 1180; i++) {
+        const near = i < 208;
+        const mid = i < 690;
+        const spread = near ? 7.1 : mid ? 4.0 : 1.6;
         const speed = near ? 48 : mid ? 29 : 19;
-        point(random(), random(), 12 + random() * speed, 1.32 + random() ** 1.9 * spread,
-          .36 + random() * .63, .68 + random() * .32, 2);
+        const drift = i % 9 === 0 ? 1.2 + random() * 4 : 12 + random() * speed;
+        point(random(), random(), drift, 1.45 + random() ** 1.9 * spread,
+          .43 + random() * .68, .68 + random() * .32, 2);
       }
 
       point(0, floor - 19, 15, 97, .46, .73, 5, .8);
@@ -477,6 +490,7 @@
       uniform vec2 view;
       uniform vec3 placement;
       uniform vec3 companions;
+      uniform vec3 camera;
       uniform vec2 companionPose;
       uniform float density, time, angle, flare, sweep, formation, burst;
       varying mediump vec3 color;
@@ -492,9 +506,9 @@
         if (mode == 2.0) {
           float drift = sin(phase + time * .50) * (8.0 + base * 4.0);
           at = vec2(position.x * view.x + drift, mod(position.y * view.y + time * position.z, view.y + 18.0) - 9.0);
-          sparkle = smoothstep(3.5, 6.1, base) * pow(.5 + .5 * sin(time * 2.9 + phase * 3.9), 4.0);
-          base *= .94 + sparkle * .21;
-          strength = detail.y * (.70 + .53 * pulse + sparkle * .33);
+          sparkle = smoothstep(2.7, 5.5, base) * pow(.5 + .5 * sin(time * (1.15 + mod(phase, .85)) + phase * 3.9), 8.0);
+          base *= .98 + sparkle * .62;
+          strength = detail.y * (.64 + .58 * pulse + sparkle * 1.25 + flare * .24);
           color = mix(vec3(.72, .81, 1.0), vec3(1.0, .98, 1.0), warm);
         } else if (mode == 6.0 || mode == 7.0) {
           float visible = smoothstep(.88, 1.30, formation);
@@ -560,6 +574,10 @@
             strength *= .66 + .67 * pow(pulse, 4.0);
           }
         }
+        if (mode != 2.0) {
+          at = at * camera.z + camera.xy;
+          base *= camera.z;
+        }
         gl_Position = vec4(at.x / view.x * 2.0 - 1.0, 1.0 - at.y / view.y * 2.0, 0.0, 1.0);
         gl_PointSize = max(1.0, base * density);
       }`;
@@ -581,7 +599,7 @@
         }
         if (mode == 2.0) {
           float rays = exp(-d.x * 22.0 - d.y * 3.7) + exp(-d.y * 22.0 - d.x * 3.7);
-          value = strength * (.80 * soft + .64 * core + .71 * sparkle * rays);
+          value = strength * (.80 * soft + .74 * core + 1.22 * sparkle * rays);
         }
         if (mode == 6.0 || mode == 7.0) value = strength * ((.94 + sparkle * .35) * soft + .51 * core);
         if (mode == 9.0) {
@@ -620,7 +638,7 @@
         gl.enableVertexAttribArray(attribute);
         gl.vertexAttribPointer(attribute, size, gl.FLOAT, false, pointStride * 4, offset * 4);
       }
-      const uniform = Object.fromEntries(['view', 'placement', 'companions', 'companionPose', 'density', 'time', 'angle', 'flare', 'sweep', 'formation', 'burst'].map(name => [name, gl.getUniformLocation(program, name)]));
+      const uniform = Object.fromEntries(['view', 'placement', 'companions', 'companionPose', 'camera', 'density', 'time', 'angle', 'flare', 'sweep', 'formation', 'burst'].map(name => [name, gl.getUniformLocation(program, name)]));
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE);
       gl.clearColor(0, 0, 0, 0);
@@ -644,6 +662,7 @@
           gl.uniform1f(uniform.formation, formation);
           gl.uniform1f(uniform.burst, burst);
           gl.uniform2f(uniform.companionPose, pose[0], pose[1]);
+          gl.uniform3f(uniform.camera, view.x, view.y, view.zoom);
           gl.drawArrays(gl.POINTS, 0, points.length / pointStride);
         },
       };
@@ -654,12 +673,12 @@
       if (!ctx) return null;
       function makeSprite(colors) {
         const sprite = document.createElement('canvas');
-        sprite.width = sprite.height = 28;
+        sprite.width = sprite.height = 128;
         const ink = sprite.getContext('2d');
-        const gradient = ink.createRadialGradient(14, 14, 0, 14, 14, 14);
+        const gradient = ink.createRadialGradient(64, 64, 0, 64, 64, 64);
         for (const [at, color] of colors) gradient.addColorStop(at, color);
         ink.fillStyle = gradient;
-        ink.fillRect(0, 0, 28, 28);
+        ink.fillRect(0, 0, 128, 128);
         return sprite;
       }
       const sprite = makeSprite([[0, '#fff1fb'], [.19, '#fbd3e7d4'], [.46, '#e98dba51'], [1, '#e98dba00']]);
@@ -682,7 +701,7 @@
             const mode = points[i + 6];
             const index = i / pointStride;
             const companion = mode === 6 || mode === 7;
-            if (companion ? companionReveal === 0 || index % 2 !== 0 : mode !== 2 && mode !== 5 && mode !== 9 && index % 5 !== 0) continue;
+            if (companion ? companionReveal === 0 || index % (view.zoom > 2 ? 1 : 2) !== 0 : mode !== 2 && mode !== 5 && mode !== 9 && index % (view.zoom > 2 ? 1 : 5) !== 0) continue;
             const x = points[i];
             const y = points[i + 1];
             const z = points[i + 2];
@@ -699,10 +718,13 @@
             let sy;
             let radius;
             let luminosity = points[i + 4];
+            let snowGlint = 0;
             if (mode === 2) {
               sx = x * width + Math.sin(phase + time * .5) * 18;
               sy = (y * height + time * z) % (height + 18) - 9;
-              radius = points[i + 3] * (.56 + pulse * .11);
+              snowGlint = Math.pow(.5 + .5 * Math.sin(time * (1.15 + phase % .85) + phase * 3.9), 8);
+              radius = points[i + 3] * (.58 + snowGlint * .35);
+              luminosity *= .68 + .58 * pulse + snowGlint * 1.25;
             } else if (companion) {
               const amount = pose[mode - 6];
               const px = x + (points[i + 8] - x) * amount;
@@ -732,12 +754,29 @@
               sy = top + (mode === 5 ? y : projectedY) * scale;
               radius = points[i + 3] * scale * (mode === 5 ? .6 : .80);
             }
+            if (mode !== 2) {
+              sx = sx * view.zoom + view.x;
+              sy = sy * view.zoom + view.y;
+              radius *= view.zoom;
+            }
+            if (sx + radius * 3 < 0 || sy + radius * 3 < 0 || sx - radius * 3 > width || sy - radius * 3 > height) continue;
             const wave = Math.max(0, 1 - Math.abs((y - 47) / 579 - sweep) * 4.5);
             const groundLight = mode === 1 || mode === 5 ? .3 + .7 * Math.max(0, Math.min(1, formation + .33)) : 1;
             const visibility = companion ? companionReveal : 1;
             ctx.globalAlpha = Math.min(1, luminosity * pulse * reveal * (1 - .45 * drift) * groundLight * visibility * (mode === 2 ? 1.48 : 1.58 + flare * (wave + .36)));
             const particleSprite = mode === 2 || mode === 7 ? snowSprite : mode >= 9 ? goldSprite : sprite;
             ctx.drawImage(particleSprite, sx - radius, sy - radius, radius * 2, radius * 2);
+            if (mode === 2 && snowGlint > .7 && radius > 2.5) {
+              ctx.globalAlpha = (snowGlint - .7) * .9;
+              ctx.strokeStyle = '#fff3dd';
+              ctx.lineWidth = .6;
+              ctx.beginPath();
+              ctx.moveTo(sx - radius * 2.1, sy);
+              ctx.lineTo(sx + radius * 2.1, sy);
+              ctx.moveTo(sx, sy - radius * 2.7);
+              ctx.lineTo(sx, sy + radius * 2.7);
+              ctx.stroke();
+            }
           }
           ctx.globalAlpha = 1;
           ctx.globalCompositeOperation = 'source-over';
@@ -755,7 +794,10 @@
       const companionScale = Math.min(.76, scale * .79);
       const companionX = Math.min(width - 8 - 105 * companionScale, center + (portrait ? 265 : 310) * scale);
       const companionY = baseline + (floor + (portrait ? 76 : 64)) * scale;
-      layout = { width, height, top, center, scale, density: Math.min(devicePixelRatio || 1, 2.15), companionX, companionY, companionScale };
+      const rootFont = parseFloat(getComputedStyle(document.documentElement).fontSize);
+      const greetingSize = Math.max(2.75 * rootFont, Math.min(width * .08, 4.65 * rootFont));
+      const greetingY = Math.min(height - 93, baseline + (floor + (portrait ? 98 : 87)) * scale);
+      layout = { width, height, top, center, scale, density: Math.min(devicePixelRatio || 1, 2.15), companionX, companionY, companionScale, greetingSize, greetingY };
       trace = buildTrace(entryAngle);
       scene.style.setProperty('--rose-y', `${(top + floor * scale) / height * 100}%`);
       scene.style.setProperty('--greeting-y', `${Math.min(height - 93, baseline + (floor + (portrait ? 98 : 87)) * scale)}px`);
@@ -764,20 +806,24 @@
       cometInk?.setTransform(layout.density, 0, 0, layout.density, 0, 0);
       renderer?.resize(layout);
       setView(view.zoom);
-      draw();
     }
 
     function setView(zoom, focusX = layout.width / 2, focusY = layout.height / 2, anchor = null) {
       const point = anchor || { x: (focusX - view.x) / view.zoom, y: (focusY - view.y) / view.zoom };
-      view.zoom = Math.max(.65, Math.min(2.8, zoom));
+      view.zoom = Math.max(.25, Math.min(16, zoom));
       const boundX = layout.width * (1 - view.zoom);
       const boundY = layout.height * (1 - view.zoom);
       view.x = view.zoom < 1 ? boundX / 2 : Math.max(boundX, Math.min(0, focusX - point.x * view.zoom));
       view.y = view.zoom < 1 ? boundY / 2 : Math.max(boundY, Math.min(0, focusY - point.y * view.zoom));
-      world.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.zoom})`;
+      // Project each point and path at the requested scale instead of stretching a frame.
+      world.style.transform = 'none';
+      greeting.style.left = `${view.x + layout.width * view.zoom / 2}px`;
+      greeting.style.top = `${view.y + layout.greetingY * view.zoom}px`;
+      greeting.style.fontSize = `${layout.greetingSize * view.zoom}px`;
       zoomReset.textContent = `${Math.round(view.zoom * 100)}%`;
-      zoomIn.disabled = view.zoom >= 2.8;
-      zoomOut.disabled = view.zoom <= .65;
+      zoomIn.disabled = view.zoom >= 16;
+      zoomOut.disabled = view.zoom <= .25;
+      draw();
     }
 
     function startPinch() {
@@ -792,18 +838,15 @@
     }
 
     function zoomBy(factor) {
-      world.style.transition = 'transform .16s ease-out';
       setView(view.zoom * factor);
     }
     zoomIn.addEventListener('click', () => zoomBy(1.2));
     zoomOut.addEventListener('click', () => zoomBy(1 / 1.2));
     zoomReset.addEventListener('click', () => {
-      world.style.transition = 'transform .16s ease-out';
       setView(1);
     });
     treeButton.addEventListener('wheel', event => {
       event.preventDefault();
-      world.style.transition = 'none';
       const bounds = scene.getBoundingClientRect();
       const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? layout.height : 1;
       setView(view.zoom * Math.exp(-event.deltaY * unit * .0015), event.clientX - bounds.left, event.clientY - bounds.top);
@@ -841,18 +884,6 @@
 
     const windingSamples = Array.from({ length: 257 }, (_, i) => windingPoint(i / 256));
 
-    // Integral of smoothstep gives the head a gentle departure and arrival.
-    function travelFraction(t) {
-      const rise = .09, fall = .22;
-      const area = 1 - (rise + fall) / 2;
-      const ramp = u => u * u * u * (1 - .5 * u);
-      if (t <= 0) return 0;
-      if (t >= 1) return 1;
-      if (t < rise) return rise * ramp(t / rise) / area;
-      if (t > 1 - fall) return 1 - fall * ramp((1 - t) / fall) / area;
-      return (t - rise / 2) / area;
-    }
-
     function buildTrace(angle) {
       const cos = Math.cos(angle);
       const sin = Math.sin(angle);
@@ -882,19 +913,35 @@
         const angularTravel = (b.step - a.step) * 1150 * scale;
         b.length = a.length + Math.hypot(b.x - a.x, b.y - a.y, depth, angularTravel);
       }
-      const groundFraction = path[entrySamples].length / path.at(-1).length;
-      let lo = 0, hi = 1;
-      for (let n = 0; n < 24; n++) {
-        const mid = (lo + hi) / 2;
-        if (travelFraction(mid) < groundFraction) lo = mid;
-        else hi = mid;
+      traceTiming = musicCues.map(([at, step]) => {
+        const position = step === null ? 0 : entrySamples + step * 1536;
+        const index = Math.floor(position);
+        const next = path[Math.min(path.length - 1, index + 1)];
+        return { at, length: path[index].length + (next.length - path[index].length) * (position - index), speed: 0 };
+      });
+      for (let i = 1; i < traceTiming.length - 1; i++) {
+        const a = traceTiming[i - 1], b = traceTiming[i], c = traceTiming[i + 1];
+        const before = b.at - a.at, after = c.at - b.at;
+        const left = (b.length - a.length) / before, right = (c.length - b.length) / after;
+        const w1 = 2 * after + before, w2 = after + 2 * before;
+        b.speed = (w1 + w2) / (w1 / left + w2 / right);
       }
-      landingAge = travelDuration * (lo + hi) / 2;
       return path;
     }
 
+    function travelDistance(age) {
+      if (age <= 0) return 0;
+      if (age >= travelDuration) return trace.at(-1).length;
+      const index = traceTiming.findIndex(cue => cue.at > age);
+      const a = traceTiming[index - 1], b = traceTiming[index];
+      const span = b.at - a.at, t = (age - a.at) / span;
+      // Monotone Hermite interpolation keeps the velocity continuous through every beat.
+      return (2 * t ** 3 - 3 * t * t + 1) * a.length + (t ** 3 - 2 * t * t + t) * span * a.speed
+        + (-2 * t ** 3 + 3 * t * t) * b.length + (t ** 3 - t * t) * span * b.speed;
+    }
+
     function flight(age) {
-      const goal = trace.at(-1).length * travelFraction(age / travelDuration);
+      const goal = travelDistance(age);
       let low = 0;
       let high = trace.length - 1;
       while (high - low > 1) {
@@ -976,7 +1023,7 @@
         cometInk.globalAlpha = strength * .77;
         cometInk.drawImage(aura, x - size, y - size, size * 2, size * 2);
       }
-      const radius = (12 + 15 * ignite + 10 * settle) * glowScale;
+      const radius = (12 + 15 * ignite + 10 * settle) * glowScale * (1 + musicPulse() * .15);
       cometInk.globalAlpha = fade * (.91 + .12 * head.depth);
       cometInk.drawImage(aura, head.x - radius, head.y - radius, radius * 2, radius * 2);
       cometInk.save();
@@ -990,10 +1037,11 @@
     }
 
     const starLight = document.createElement('canvas');
-    starLight.width = starLight.height = 128;
+    starLight.width = starLight.height = 1024;
     const starInk = starLight.getContext('2d');
     if (starInk) {
-      starInk.translate(64, 64);
+      starInk.translate(512, 512);
+      starInk.scale(8, 8);
       const halo = starInk.createRadialGradient(0, 0, 0, 0, 0, 62);
       for (const [at, color] of [[0, '#ffffff'], [.07, '#fff4cfda'], [.23, '#ffc16569'], [.52, '#ff98302f'], [1, '#ed6d1800']]) halo.addColorStop(at, color);
       starInk.fillStyle = halo;
@@ -1124,7 +1172,7 @@
         cometInk.lineTo(0, thread + size * .23);
         cometInk.stroke();
         cometInk.translate(0, distance);
-        const breath = .74 + .23 * (.5 + .5 * Math.sin(time * 2.1 + star.phase));
+        const breath = .74 + .23 * (.5 + .5 * Math.sin(time * 2.1 + star.phase)) + musicPulse() * .18;
         paintRadiantStar(size, visibility * (breath + extra * .34), extra);
         cometInk.restore();
       }
@@ -1159,7 +1207,7 @@
       cometInk.save();
       cometInk.translate(tip.x, tip.y);
       cometInk.scale(size, size);
-      paintRadiantStar(16.4, settle * (.91 + .09 * twinkle), .32 + starBoost('crown'));
+      paintRadiantStar(16.4, Math.min(1, settle * (.91 + .09 * twinkle) + musicPulse() * .28), .32 + starBoost('crown'));
 
       cometInk.globalCompositeOperation = 'lighter';
       for (const [x, y, phase, radius] of [[-19, -7, 0, 9], [18, -11, 2.1, 10], [12, 12, 4, 7], [-10, -20, 5.6, 6]]) {
@@ -1225,10 +1273,7 @@
       cometInk.restore();
     }
 
-    function scatterAmount() {
-      const age = time - burstAt;
-      return heldBurst ? 1 : (burstOrigin + (1 - burstOrigin) * ease(age / .36)) * (1 - ease((age - .42) / 2.15));
-    }
+    function scatterAmount() { return 0; }
 
     function currentCompanionPose() {
       if (!action) return [0, 0];
@@ -1290,7 +1335,7 @@
     }
 
     function draw() {
-      const age = startedAt === null ? -1 : time - startedAt;
+      const age = startedAt === null ? -1 : formationWaiting ? 0 : time - startedAt;
       const head = age >= 0 && age < introDuration ? flight(age) : null;
       const ready = age >= introDuration;
       const settle = ease((age - travelDuration) / settleDuration);
@@ -1298,12 +1343,14 @@
       const idleAge = startedAt === null ? 0 : Math.min(time, idleCutoff) - startedAt;
       const drift = Math.max(0, idleAge - travelDuration);
       viewAngle = entryAngle + manualAngle + .12 * (drift - .95 * (1 - Math.exp(-drift / .95)));
-      const flare = .28 * ease((progress + .06) / .26) * (1 - settle);
+      const flare = .28 * ease((progress + .06) / .26) * (1 - settle) + musicPulse() * .26;
       const formation = progress + .31 * settle;
       const burst = scatterAmount();
       const pose = currentCompanionPose();
       renderer?.paint({ time, angle: viewAngle, flare, sweep: 1 - progress, formation, burst, pose });
+      cometInk?.setTransform(layout.density, 0, 0, layout.density, 0, 0);
       cometInk?.clearRect(0, 0, layout.width, layout.height);
+      cometInk?.setTransform(layout.density * view.zoom, 0, 0, layout.density * view.zoom, view.x * layout.density, view.y * layout.density);
       starTargets.length = 0;
       paintGoldenWinding(ready ? 1 : head?.step ?? 0, viewAngle, burst);
       paintHangingStars(formation, viewAngle, burst);
@@ -1314,7 +1361,7 @@
       paintStarShower();
       if (ready && scene.dataset.formation !== 'ready') {
         scene.dataset.formation = 'ready';
-        treeButton.setAttribute('aria-label', '横滑旋转圣诞树，轻点散开光粒');
+        treeButton.setAttribute('aria-label', '横滑旋转圣诞树，双指缩放，点星星或小狗互动');
         treeButton.setAttribute('aria-describedby', 'companions-description');
         hint.textContent = '圣诞树已经点亮';
       }
@@ -1336,6 +1383,9 @@
       previous = now;
       const step = Math.min(elapsed, 95) / 1000;
       time += step;
+      if (formationMusicClock && scene.dataset.formation === 'forming' && musicOn && !audio.paused) {
+        startedAt = time - audio.currentTime;
+      }
       if (!pointer && Math.abs(spinMomentum) > .002) {
         targetAngle += spinMomentum * step;
         spinMomentum *= Math.exp(-step * 6.3);
@@ -1345,11 +1395,6 @@
     }
 
     function syncMotion() {
-      if (!paused && heldBurst) {
-        burstAt = time;
-        burstOrigin = 1;
-        heldBurst = false;
-      }
       if (!paused && action?.pinned) {
         action.at = time - .86;
         action.pinned = false;
@@ -1367,6 +1412,7 @@
       cancelAnimationFrame(frame);
       previous = undefined;
       if (renderer && !paused && !document.hidden) frame = requestAnimationFrame(animate);
+      if (scene.dataset.formation === 'forming') syncMusic();
     }
 
     motion.addEventListener('click', () => {
@@ -1381,7 +1427,6 @@
     });
     treeButton.addEventListener('pointerdown', event => {
       if (event.button !== 0) return;
-      world.style.transition = 'none';
       fingers.set(event.pointerId, { x: event.clientX, y: event.clientY });
       if (fingers.size >= 2) {
         startPinch();
@@ -1477,21 +1522,21 @@
           const edge = companionAt(x, y, true);
           if (edge) return animateCompanion(edge);
         }
-        if (paused) heldBurst = !heldBurst;
-        else {
-          burstOrigin = scatterAmount();
-          burstAt = time;
-        }
-        hint.textContent = paused && !heldBurst ? '光粒已经聚拢' : '圣诞树的光粒散开了';
-        draw();
         return;
       }
       entryAngle = viewAngle;
       trace = buildTrace(entryAngle);
       startedAt = paused ? time - introDuration - .01 : time;
       scene.dataset.formation = 'forming';
+      formationWaiting = !paused && musicPreference !== false;
       hint.textContent = paused ? '' : '流星正在点亮圣诞树';
       draw();
+      if (musicPreference !== false) {
+        musicOn = true;
+        music.setAttribute('aria-pressed', 'true');
+        audio.currentTime = 0;
+        syncMusic();
+      }
     }
     canvas.addEventListener('webglcontextlost', event => {
       event.preventDefault();
@@ -1506,21 +1551,41 @@
     chooseRenderer(createWebGL());
     syncMotion();
 
-    const music = document.querySelector('#music');
-    const audio = document.querySelector('#romantic-music');
     audio.volume = .48;
-    let musicOn = false;
-    let musicRequest = 0;
+
+    function musicPulse() {
+      if (!musicOn || audio.paused) return 0;
+      let pulse = 0;
+      for (const [at, strength] of musicAttacks) {
+        const age = audio.currentTime - at;
+        if (age >= 0 && age < .8) pulse = Math.max(pulse, strength * Math.exp(-age / .22));
+      }
+      return pulse;
+    }
 
     function syncMusic() {
       const request = ++musicRequest;
-      if (!musicOn || document.hidden) {
+      const forming = scene.dataset.formation === 'forming';
+      if (!musicOn || document.hidden || (paused && forming)) {
         audio.pause();
+        formationMusicClock = false;
+        if (!musicOn && formationWaiting) {
+          startedAt = time;
+          formationWaiting = false;
+        }
         return;
       }
-      audio.play().catch(() => {
+      audio.play().then(() => {
+        if (request !== musicRequest) return;
+        formationMusicClock = forming;
+        if (forming) startedAt = time - audio.currentTime;
+        formationWaiting = false;
+      }).catch(() => {
         if (request !== musicRequest) return;
         musicOn = false;
+        formationMusicClock = false;
+        if (formationWaiting) startedAt = time;
+        formationWaiting = false;
         music.setAttribute('aria-pressed', 'false');
         hint.textContent = '音乐暂时无法播放，请再点一次音符';
       });
@@ -1528,6 +1593,10 @@
 
     music.addEventListener('click', () => {
       musicOn = !musicOn;
+      musicPreference = musicOn;
+      if (musicOn && scene.dataset.formation === 'forming' && !formationWaiting) {
+        audio.currentTime = Math.max(0, time - startedAt);
+      }
       music.setAttribute('aria-pressed', String(musicOn));
       syncMusic();
     });
