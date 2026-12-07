@@ -833,14 +833,16 @@
     }
 
     function followCometCamera(age, head) {
-      const close = .38 * ease(age / .7) * (1 - ease((age - landingAge - .2) / (travelDuration * .5)));
+      const pullback = ease((age - travelDuration - .35) / 1.8);
+      const close = .38 * ease(age / .7) * (1 - pullback);
       const follow = close / .38 * .46;
-      const focusX = layout.width / 2 + ((head?.x ?? layout.width / 2) - layout.width / 2) * follow;
-      const focusY = layout.height / 2 + ((head?.y ?? layout.height / 2) - layout.height / 2) * follow;
+      const target = head ?? trace.at(-1);
+      const focusX = layout.width / 2 + (target.x - layout.width / 2) * follow;
+      const focusY = layout.height / 2 + (target.y - layout.height / 2) * follow;
       view.zoom = 1 + close;
       view.x = Math.max(layout.width * (1 - view.zoom), Math.min(0, layout.width / 2 - focusX * view.zoom));
       view.y = Math.max(layout.height * (1 - view.zoom), Math.min(0, layout.height / 2 - focusY * view.zoom));
-      if (age >= travelDuration) {
+      if (pullback >= 1) {
         view.zoom = 1;
         view.x = view.y = 0;
         cinemaActive = false;
